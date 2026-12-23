@@ -117,8 +117,8 @@ function backoffDelay(attempt: number, retryAfterMs?: number): number {
 	return Math.floor(base * (0.75 + Math.random() * 0.5)); // ±25% 抖动
 }
 
-async function fetchWithRetry(body: Record<string, unknown>, apiKey: string, signal?: AbortSignal): Promise<Response> {
-	const endpoint = resolveEndpoint(process.env.LLM_BASE_URL ?? "https://api.deepseek.com");
+async function fetchWithRetry(baseUrl: string, body: Record<string, unknown>, apiKey: string, signal?: AbortSignal): Promise<Response> {
+	const endpoint = resolveEndpoint(process.env.LLM_BASE_URL ?? baseUrl);
 	const maxRetries = Number(process.env.LLM_MAX_RETRIES ?? 3);
 	for (let attempt = 0; ; attempt++) {
 		let res: Response;
@@ -171,7 +171,7 @@ export const defaultStreamFn: StreamFn = async function* (messages, model, tools
 	const timeoutSignal = AbortSignal.timeout(timeoutMs);
 	const combined = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
 
-	const res = await fetchWithRetry(body, apiKey, combined);
+	const res = await fetchWithRetry(model.baseUrl, body, apiKey, combined);
 
 	// —— 流式组装：partial 可变消息（对照 pi 的 output 对象就地修改）——
 	let content = "";

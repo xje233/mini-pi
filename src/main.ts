@@ -9,6 +9,7 @@ import { MODELS, listModels, resolveApiKey, resolveModel } from "./ai/models.js"
 import type { ModelDef } from "./ai/models.js";
 import { agentLoop, type AgentEvent, type AgentState } from "./agent/agent-loop.js";
 import { DEFAULT_COMPACTION, type CompactionOptions } from "./agent/compaction.js";
+import { readRoleFile } from "./agent/subagent-roles.js";
 import { createSubagentTool } from "./agent/subagent.js";
 import { createTools } from "./agent/tools.js";
 import {
@@ -309,15 +310,25 @@ const registry = new ToolRegistry();
 for (const tool of createTools()) registry.register(tool);
 
 // 显式启用。可见集在调用时取快照，委派工具本身也经过下方暴露过滤和门控。
-const subagent = process.env.MINI_PI_SUBAGENT === "1" ? createSubagentTool({
-	state,
-	streamFn: defaultStreamFn,
-	getVisibleTools: () => toolSet.visible,
-	enforceRules,
-	askPatterns,
-	traceCollector,
-	onChildEvent: (event, id) => auditLogger.onEvent(event, id),
-}) : undefined;
+const subagent = (() => {
+	if (process.env.MINI_PI_SUBAGENT !== "1") return;
+	const path = process.env.MINI_PI_SUBAGENT_ROLES_FILE;
+	try {
+		return createSubagentTool({
+			roles: path === undefined ? [] : readRoleFile(path),
+			state,
+			streamFn: defaultStreamFn,
+			getVisibleTools: () => toolSet.visible,
+			enforceRules,
+			askPatterns,
+			traceCollector,
+			onChildEvent: (event, id) => auditLogger.onEvent(event, id),
+		});
+	} catch (err) {
+		console.error("MINI_PI_SUBAGENT_ROLES_FILE 配置错误：" + (err instanceof Error ? err.message : "角色无效"));
+		process.exit(1);
+	}
+})();
 if (subagent) registry.register(subagent);
 
 // ② 暴露过滤：DENY_TOOLS（逗号分隔，模式：精确名 / domain:* / 前缀*）→ 模型看不见

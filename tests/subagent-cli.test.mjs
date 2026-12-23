@@ -24,7 +24,7 @@ function run(dir, replies, env, resume = false) {
 		"--import", new URL("./subagent-cli.fixture.mjs", import.meta.url).href,
 		fileURLToPath(new URL("../src/main.ts", import.meta.url)), ...(resume ? ["--resume"] : []),
 	], {
-		cwd: dir, timeout: 10000, input: "PARENT_ONLY\n",
+		cwd: dir, stdio: "pipe", timeout: 10000, input: "PARENT_ONLY\n",
 		env: { PATH: process.env.PATH, DEEPSEEK_API_KEY: "offline", ...env },
 	});
 	return readFileSync(join(dir, "requests.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
@@ -83,6 +83,57 @@ try {
 	assert.equal(denied.length, 2);
 	assert.equal(denied[1].messages.at(-1).tool_call_id, "subagent0");
 	console.log("✅ CLI 委派开关、双层权限、上下文隔离、会话重放、审计与 trace");
+
+	const role = {
+		name: "reviewer", description: "审查入口", systemPrompt: "PRIVATE_PROMPT",
+		tools: ["read_file", "grep"], model: "glm/glm-4.6",
+	};
+	const env = { ...enabled, MINI_PI_SUBAGENT_ROLES_FILE: ".roles.json", DENY_TOOLS: "grep" };
+	const file = join(dir, env.MINI_PI_SUBAGENT_ROLES_FILE);
+	const invoke = calls(["subagent", { agent: role.name, task }]);
+	const done = { content: "完成" };
+	writeFileSync(file, JSON.stringify([role]));
+	const requests = run(dir, [
+		invoke,
+		{ content: JSON.stringify({ summary: "已检查", evidence: [], limitations: [] }) },
+		done,
+	], { ...env, GLM_API_KEY: "offline-glm" });
+	const deepseek = ["deepseek-chat", "https://api.deepseek.com/chat/completions", "parent"];
+	assert.deepEqual(requests.map(r => [r.model, r.endpoint, r.credential]), [
+		deepseek, ["glm-4.6", "https://open.bigmodel.cn/api/paas/v4/chat/completions", "child"], deepseek,
+	]);
+	const [before, reviewer, after] = requests;
+	const schema = before.tools.find(t => t.function.name === "subagent").function;
+	assert.match(JSON.stringify(schema.parameters), /reviewer/);
+	assert.match(JSON.stringify(schema), /审查入口/);
+	assert.deepEqual(names(reviewer), ["read_file"]);
+	assert.match(reviewer.messages[0].content, /PRIVATE_PROMPT/);
+	assert.doesNotMatch(JSON.stringify(reviewer), /PARENT_ONLY/);
+	assert.equal(JSON.parse(after.messages.at(-1).content).summary, "已检查");
+	assert.doesNotMatch(JSON.stringify([before, after, history(dir)]), /PRIVATE_PROMPT|offline-glm/);
+
+	// 缺少子模型密钥或用户固定了 API 端点时，不能复用父凭证或把子密钥发往该端点。
+	for (const overrides of [{}, { GLM_API_KEY: "offline-glm", LLM_BASE_URL: "https://proxy.invalid/v1/" }]) {
+		const failed = run(dir, [invoke, done], { ...env, ...overrides });
+		assert.equal(failed.length, 2);
+		for (const req of failed) {
+			assert.equal(req.credential, "parent");
+			assert.equal(req.endpoint, overrides.LLM_BASE_URL ? "https://proxy.invalid/v1/chat/completions" : deepseek[1]);
+		}
+		assert.equal(JSON.parse(failed[1].messages.at(-1).content).status, "failed");
+	}
+	for (const contents of [null, "PRIVATE_PROMPT{", JSON.stringify([{ ...role, tools: ["write_file"] }])]) {
+		if (contents === null) rmSync(file);
+		else writeFileSync(file, contents);
+		assert.throws(() => run(dir, [done], env), err => {
+			assert.ok(err.status > 0);
+			assert.doesNotMatch(String(err.stdout) + String(err.stderr), /PRIVATE_PROMPT/);
+			return true;
+		});
+		assert.equal(readFileSync(join(dir, "requests.jsonl"), "utf8"), "");
+	}
+	assert.ok(!names(run(dir, [done], { MINI_PI_SUBAGENT_ROLES_FILE: file })[0]).includes("subagent"));
+	console.log("✅ CLI 自定义角色、提示隔离、模型端点与凭证、无效配置");
 } finally {
 	rmSync(dir, { recursive: true, force: true });
 }

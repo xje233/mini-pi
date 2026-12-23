@@ -10,7 +10,7 @@ agent 的工程实现方式。
 （pi / Claude Code / Codex / OTel semconv）记录取舍与出处，并做真机端到端验证。
 
 - 内核与 UI 解耦。运行时使用 TypeBox 校验参数、@vscode/ripgrep 搜索文件、picomatch 匹配路径。
-- 13 个确定性测试文件（`npm test`）+ 9 个评测场景（`npm run eval`）+ 类型检查
+- 14 个确定性测试文件（`npm test`）+ 10 个评测场景（`npm run eval`）+ 类型检查
 - 每层实现日志见 [DEVLOG.md](./DEVLOG.md)；故障复盘见 [ERRORS.md](./ERRORS.md)
 
 ## 持续集成
@@ -21,7 +21,7 @@ Node.js 20 和 22 运行 `npm ci`、`npm run typecheck`、`npm test` 和 `npm ru
 
 ## 能力总览
 
-按实现顺序排列（对应 [DEVLOG.md](./DEVLOG.md) 的 F1–F18）：
+按实现顺序排列（对应 [DEVLOG.md](./DEVLOG.md) 的 F1–F19）：
 
 | # | 能力 | 要点 |
 |---|------|------|
@@ -43,6 +43,7 @@ Node.js 20 和 22 运行 `npm ci`、`npm run typecheck`、`npm test` 和 `npm ru
 | F16 | 界面 | 极简 TUI：组件化行级 diff、底部活动区、raw mode 编辑器（历史/光标）、单键审批；非 TTY 自动降级纯文本 |
 | F17 | 代码工具 | `glob` 发现文件、`grep` 搜索内容、`edit` 精确替换。详见 [实现日志](./DEVLOG.md) |
 | F18 | 前台子代理 | 可选的 `subagent` 工具。只读 explorer 使用独立上下文，父级收到带证据的简报 |
+| F19 | 子代理角色配置 | 通过 JSON 文件声明角色提示、可选模型和只读工具范围 |
 
 ## 快速开始
 
@@ -110,7 +111,7 @@ MINI_PI_SUBAGENT=1 ASK_TOOLS=subagent npm start
 模型调用 `subagent({"agent":"explorer","task":"…"})` 时，按 `y` 批准本次委派。
 工具说明要求模型仅按用户明确指示委派，是否发起由模型判断。需要人工把关时请保留审批。
 
-- 主循环等子任务结束。子级只接收探索提示和任务，使用当时的模型。父会话只保存委派调用和简报。
+- 主循环等子任务结束。子级只接收角色提示、通用简报要求和任务，默认使用委派时的父模型。父会话只保存委派调用和简报。
   `/trace` 可展开查看同一任务下的子级请求和工具，`/audit` 可按简报的 `childRunId` 对照拒绝记录。
 - 子级只用父级当前已暴露的 `glob`、`grep`、`read_file`，不能写入、执行命令、动态加载工具或再次委派。
   路径限制在工作区，跳过隐藏项、node_modules 和 dist。子级读文件只取前 16 KiB。
@@ -119,6 +120,34 @@ MINI_PI_SUBAGENT=1 ASK_TOOLS=subagent npm start
 - 每个用户任务最多委派两次，失败也计入。每项最多 4 轮加 1 次收尾，共 60 秒，简报最多 4,000 字符。
   子模型请求另行计费，底层连接重试另计。`/stop` 同时中止父子任务，子级超时后父级仍可继续回答。
   简报的 `status` 区分完成、触限、超时、中止与失败，证据由子模型提供，重要结论应按出处复核。
+
+#### 添加角色
+
+先查看[角色示例](./docs/subagent-roles.example.json)，确认信任文件内容后在项目根目录运行
+
+```bash
+MINI_PI_SUBAGENT=1 MINI_PI_SUBAGENT_ROLES_FILE=docs/subagent-roles.example.json ASK_TOOLS=subagent npm start
+```
+
+输入「请委派 reviewer 检查 src/main.ts 读取角色配置时如何处理错误」。
+父模型可以调用 `subagent({"agent":"reviewer","task":"检查 src/main.ts 读取角色配置时如何处理错误"})`。
+示例中的 `reviewer` 仅能搜索和读取文件，`planner` 禁用全部工具并固定使用 DeepSeek Chat。
+
+配置文件是 UTF-8 JSON 数组，每项声明一个角色。可复制示例到工作区外，改用绝对路径。
+程序只在启用委派时读取指定文件一次，相对路径按启动目录解析。未指定文件时仅有内置 `explorer`。
+`npm start` 会读取当前目录的 `.env`，请先核对其中的设置。角色文件、提示和描述都不要包含密钥。
+
+- `name` 必填，以小写字母开头，只含小写字母、数字、下划线或连字符，最长 32 字符，不能重名或覆盖 `explorer`。
+- `description` 和 `systemPrompt` 是必填的非空文本。父模型通过工具说明看到名称和描述。
+  子模型收到所选角色的提示，程序统一追加工作区约束与 JSON 简报要求。
+- `tools` 可省略，默认允许上述三种只读工具。列表不可重复，实际权限取列表与父级当前可见工具的交集。
+  `[]` 表示无工具。各角色共享每个用户任务的两次委派额度。
+- `model` 可省略，随父级 `/model` 切换。指定时使用 `/model` 列出的全名或唯一的短名。
+  跨服务商委派会将子任务及其读取的内容发往所选服务商，需配置对应密钥。
+  缺少密钥或设置了统一端点 `LLM_BASE_URL` 却跨服务商委派时，子任务返回 `failed`，不会回退到父模型。
+
+文件无法读取、JSON 无效、字段多余、模型未知或声明不符合上述要求时，启动报错并退出。
+模型调用时只能指定已注册的角色和任务，不能临时修改配置。
 
 ### 斜杠命令
 
@@ -146,6 +175,7 @@ MINI_PI_SUBAGENT=1 ASK_TOOLS=subagent npm start
 | `LLM_MAX_RETRIES` | 连接阶段失败重试次数（3） |
 | `LLM_MAX_TOKENS` | 输出 token 上限（provider 默认） |
 | `MINI_PI_SUBAGENT` | 设为 1 时注册前台只读探索工具（默认关闭） |
+| `MINI_PI_SUBAGENT_ROLES_FILE` | 启用委派时加载的角色 JSON 文件路径（默认不加载） |
 | `MAX_TURNS` | 单任务最大 LLM 回合数，防失控（30） |
 | `COMPACT_RESERVE_TOKENS` | 压缩触发线预留空间（16384） |
 | `COMPACT_KEEP_RECENT_TOKENS` | 压缩时必保留的近期 token（20000） |
