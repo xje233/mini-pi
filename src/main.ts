@@ -9,6 +9,7 @@ import { MODELS, listModels, resolveApiKey, resolveModel } from "./ai/models.js"
 import type { ModelDef } from "./ai/models.js";
 import { agentLoop, type AgentEvent, type AgentState } from "./agent/agent-loop.js";
 import { DEFAULT_COMPACTION, type CompactionOptions } from "./agent/compaction.js";
+import { createSubagentTool } from "./agent/subagent.js";
 import { createTools } from "./agent/tools.js";
 import {
 	composeGates,
@@ -278,9 +279,46 @@ let busy = false;
 let streamingLine = false;
 
 // —— 工具路由第一步：registry + expose/enforce 双层权限（对照调研文档第四节）——
+// 执行门控：ENFORCE_RULES 为 JSON 数组 [{ "tool": "run_command", "argsRegex": "\\brm\\b", "reason": "..." }]
+//    argsRegex 对参数 JSON 串匹配（对照 Claude Code 的 Bash(rm *) 参数级模式）
+const enforceRules: DenyRule[] = (() => {
+	const raw = process.env.ENFORCE_RULES;
+	if (!raw) return [];
+	try {
+		const parsed = JSON.parse(raw) as DenyRule[];
+		if (!Array.isArray(parsed)) throw new Error("必须是数组");
+		return parsed;
+	} catch (err) {
+		console.error(`ENFORCE_RULES 解析失败: ${err instanceof Error ? err.message : String(err)}`);
+		process.exit(1);
+	}
+})();
+if (enforceRules.length) console.log(`[enforce] 已加载 ${enforceRules.length} 条执行门控规则`);
+
+// —— L5-B：交互式审批（ASK_TOOLS 命中时在 execute 前询问；对照 Claude Code 的 user_* 决策源）——
+const askPatterns = (process.env.ASK_TOOLS ?? "")
+	.split(",")
+	.map((s) => s.trim())
+	.filter(Boolean);
+if (askPatterns.length) {
+	console.log(`[approval] ${askPatterns.length} 个模式命中时需人工审批（模式: ${askPatterns.join(", ")}）`);
+}
+
 // ① 注册：全部工具进底账（first-registration-wins）
 const registry = new ToolRegistry();
 for (const tool of createTools()) registry.register(tool);
+
+// 显式启用。可见集在调用时取快照，委派工具本身也经过下方暴露过滤和门控。
+const subagent = process.env.MINI_PI_SUBAGENT === "1" ? createSubagentTool({
+	state,
+	streamFn: defaultStreamFn,
+	getVisibleTools: () => toolSet.visible,
+	enforceRules,
+	askPatterns,
+	traceCollector,
+	onChildEvent: (event, id) => auditLogger.onEvent(event, id),
+}) : undefined;
+if (subagent) registry.register(subagent);
 
 // ② 暴露过滤：DENY_TOOLS（逗号分隔，模式：精确名 / domain:* / 前缀*）→ 模型看不见
 const denyPatterns = (process.env.DENY_TOOLS ?? "")
@@ -305,31 +343,6 @@ for (const tool of registry.all()) {
 		source: "config",
 		reason: `DENY_TOOLS 隐藏（模型不可见）：${denyPatterns.join(", ")}`,
 	});
-}
-
-// ③ 执行门控：ENFORCE_RULES 为 JSON 数组 [{ "tool": "run_command", "argsRegex": "\\brm\\b", "reason": "..." }]
-//    argsRegex 对参数 JSON 串匹配（对照 Claude Code 的 Bash(rm *) 参数级模式）
-const enforceRules: DenyRule[] = (() => {
-	const raw = process.env.ENFORCE_RULES;
-	if (!raw) return [];
-	try {
-		const parsed = JSON.parse(raw) as DenyRule[];
-		if (!Array.isArray(parsed)) throw new Error("必须是数组");
-		return parsed;
-	} catch (err) {
-		console.error(`ENFORCE_RULES 解析失败: ${err instanceof Error ? err.message : String(err)}`);
-		process.exit(1);
-	}
-})();
-if (enforceRules.length) console.log(`[enforce] 已加载 ${enforceRules.length} 条执行门控规则`);
-
-// —— L5-B：交互式审批（ASK_TOOLS 命中时在 execute 前询问；对照 Claude Code 的 user_* 决策源）——
-const askPatterns = (process.env.ASK_TOOLS ?? "")
-	.split(",")
-	.map((s) => s.trim())
-	.filter(Boolean);
-if (askPatterns.length) {
-	console.log(`[approval] ${askPatterns.length} 个模式命中时需人工审批（模式: ${askPatterns.join(", ")}）`);
 }
 
 // —— 工具路由第二步：defer + search_tools 软路由（对照 Claude Code 的 Tool Search）——
@@ -567,6 +580,7 @@ try {
 					if (!parsed.messages.length) continue;
 					// 新任务开始：换新的取消信号
 					abortController = new AbortController();
+					subagent?.resetBudget();
 					return parsed.messages[0]!.content;
 				}
 			},

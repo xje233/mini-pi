@@ -81,6 +81,7 @@ function describe(node: SpanNode): string {
 	const parts: string[] = [
 		node.name === "execute_tool" && typeof attrs.tool === "string" ? `execute_tool ${attrs.tool}` : node.name,
 	];
+	if (node.name === "turn" && attrs.child_run_id) parts.push("explorer " + attrs.child_run_id);
 	if (typeof attrs.input === "string") parts.push(`"${attrs.input}"`);
 	else if (typeof attrs.input_chars === "number") parts.push(`(${attrs.input_chars} 字输入)`);
 	if (typeof attrs.model === "string") parts.push(attrs.model);

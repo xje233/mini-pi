@@ -8,12 +8,12 @@ agent 的工程实现方式。
 （pi / Claude Code / Codex / OTel semconv）记录取舍与出处，并做真机端到端验证。
 
 - 内核与 UI 解耦。运行时使用 TypeBox 校验参数、@vscode/ripgrep 搜索文件、picomatch 匹配路径。
-- 11 个确定性测试文件（`npm test`）+ 7 个评测场景（`npm run eval`）+ 类型检查
+- 13 个确定性测试文件（`npm test`）+ 9 个评测场景（`npm run eval`）+ 类型检查
 - 每层实现日志见 [DEVLOG.md](./DEVLOG.md)；故障复盘见 [ERRORS.md](./ERRORS.md)
 
 ## 能力总览
 
-按实现顺序排列（对应 [DEVLOG.md](./DEVLOG.md) 的 F1–F17）：
+按实现顺序排列（对应 [DEVLOG.md](./DEVLOG.md) 的 F1–F18）：
 
 | # | 能力 | 要点 |
 |---|------|------|
@@ -34,6 +34,7 @@ agent 的工程实现方式。
 | F15 | Eval | 脚本化模型 + 真实工具 + trace 断言的确定性 eval 套件；基线对比，失败 exit 1 |
 | F16 | 界面 | 极简 TUI：组件化行级 diff、底部活动区、raw mode 编辑器（历史/光标）、单键审批；非 TTY 自动降级纯文本 |
 | F17 | 代码工具 | `glob` 发现文件、`grep` 搜索内容、`edit` 精确替换。详见 [实现日志](./DEVLOG.md) |
+| F18 | 前台子代理 | 可选的 `subagent` 工具。只读 explorer 使用独立上下文，父级收到带证据的简报 |
 
 ## 快速开始
 
@@ -89,6 +90,28 @@ scrollback，流式回复在活动区原地更新。
 已有按工具名配置的权限需要分别考虑新工具，例如 `ASK_TOOLS=write_file,edit,run_command`。
 只限制 `write_file` 不会自动限制 `edit`。`glob`、`grep`、`edit` 均属于 `fs:*`，`run_command` 属于 `shell:*`。
 
+### 只读子代理
+
+默认关闭。在项目目录下用以下命令启用，示例同时开启委派审批。
+
+```bash
+MINI_PI_SUBAGENT=1 ASK_TOOLS=subagent npm start
+```
+
+启动后输入「请委派 explorer 在 src 和 evals 中追踪审批拒绝后的消息流，列出文件、符号和未验证项」。
+模型调用 `subagent({"agent":"explorer","task":"…"})` 时，按 `y` 批准本次委派。
+工具说明要求模型仅按用户明确指示委派，是否发起由模型判断。需要人工把关时请保留审批。
+
+- 主循环等子任务结束。子级只接收探索提示和任务，使用当时的模型。父会话只保存委派调用和简报。
+  `/trace` 可展开查看同一任务下的子级请求和工具，`/audit` 可按简报的 `childRunId` 对照拒绝记录。
+- 子级只用父级当前已暴露的 `glob`、`grep`、`read_file`，不能写入、执行命令、动态加载工具或再次委派。
+  路径限制在工作区，跳过隐藏项、node_modules 和 dist。子级读文件只取前 16 KiB。
+  子调用沿用 `ENFORCE_RULES`，命中 `ASK_TOOLS` 直接拒绝，不继承父级曾批准的操作。
+  文件路径检查无法隔离并发替换，也不能保证普通文件中没有敏感信息。
+- 每个用户任务最多委派两次，失败也计入。每项最多 4 轮加 1 次收尾，共 60 秒，简报最多 4,000 字符。
+  子模型请求另行计费，底层连接重试另计。`/stop` 同时中止父子任务，子级超时后父级仍可继续回答。
+  简报的 `status` 区分完成、触限、超时、中止与失败，证据由子模型提供，重要结论应按出处复核。
+
 ### 斜杠命令
 
 | 命令 | 说明 |
@@ -114,6 +137,7 @@ scrollback，流式回复在活动区原地更新。
 | `LLM_TIMEOUT_MS` | 请求超时，含流式读取全程（120000） |
 | `LLM_MAX_RETRIES` | 连接阶段失败重试次数（3） |
 | `LLM_MAX_TOKENS` | 输出 token 上限（provider 默认） |
+| `MINI_PI_SUBAGENT` | 设为 1 时注册前台只读探索工具（默认关闭） |
 | `MAX_TURNS` | 单任务最大 LLM 回合数，防失控（30） |
 | `COMPACT_RESERVE_TOKENS` | 压缩触发线预留空间（16384） |
 | `COMPACT_KEEP_RECENT_TOKENS` | 压缩时必保留的近期 token（20000） |
@@ -146,6 +170,7 @@ src/
 │   └── models.ts            #   模型注册表 + 二级寻址 + Key 解析
 ├── agent/                   # Agent 内核（哑内核：不打印、不读 env、只发事件）
 │   ├── agent-loop.ts        #   双层循环、事件流、steering / abort / 迭代上限
+│   ├── subagent.ts          #   前台只读探索、权限收窄和简报
 │   ├── tools.ts             #   注册 7 个内置工具
 │   ├── search.ts            #   glob 与 grep 共用搜索进程管理
 │   ├── edit.ts              #   唯一匹配与原子替换

@@ -201,6 +201,26 @@ export class TraceCollector {
 		}
 	}
 
+	/** 子循环有独立配对栈，只把结算后的 span 挂到本次委派下。 */
+	child(childRunId: string): TraceCollector {
+		const parent = this.open.at(-1);
+		if (parent) parent.attributes.child_run_id = childRunId;
+		return new TraceCollector({
+			sessionId: this.opts.sessionId,
+			now: this.opts.now,
+			sink: {
+				append: (span) => {
+					span.traceId = parent?.traceId ?? childRunId;
+					span.spanId = childRunId + "/" + span.spanId;
+					span.parentSpanId = span.parentSpanId ? childRunId + "/" + span.parentSpanId : parent?.spanId ?? null;
+					span.attributes.child_run_id = childRunId;
+					this.spans.push(span);
+					this.opts.sink?.append(span);
+				},
+			},
+		});
+	}
+
 	private newSpan(name: string, start: number, parent: SpanRecord | null): SpanRecord {
 		// 根 span（turn）的 id 用起始时刻的 base36——序号在 resume 的新进程里会从 0
 		// 重新开始，纯序号方案会让两个任务的 traceId 撞名（同一文件内）；带时刻则全局唯一。

@@ -21,7 +21,7 @@ async function search(args: string[], pattern: string, scope: Record<string, unk
 	cancel.throwIfAborted();
 	const options = [
 		"--no-config", "--no-require-git", "--color=never", "--sort=path", "--path-separator=/",
-		"--glob=!node_modules", "--glob=!dist", "--max-columns=2000", "--max-columns-preview",
+		"--glob=!.*", "--glob=!node_modules", "--glob=!dist", "--max-columns=2000", "--max-columns-preview",
 	];
 	const child = spawn(rgPath, [...options, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], signal: cancel });
 	const maxLines = Number(scope.limit ?? 100);

@@ -20,6 +20,7 @@ export interface DecisionRecord {
 	timestamp: number;
 	/** 决策发生在任务内时关联 trace；启动期的 expose 决策为 null */
 	traceId: string | null;
+	childRunId?: string;
 	tool: string;
 	decision: "allow" | "deny";
 	/** 归因：config=暴露层隐藏；rule=规则命中；hook=钩子决策/异常；default=无策略放行 */
@@ -77,7 +78,7 @@ export class AuditLogger {
 		private readonly opts: AuditLoggerOptions,
 	) {}
 
-	onEvent(event: AgentEvent): void {
+	onEvent(event: AgentEvent, childRunId?: string): void {
 		if (event.type !== "tool_decision") return;
 		// 自动放行（default）默认不记；人工批准（user_*）必须留痕——审计价值最高
 		if (event.decision === "allow" && event.source === "default" && !this.opts.recordAllow) return;
@@ -86,6 +87,7 @@ export class AuditLogger {
 				sessionId: this.opts.sessionId,
 				timestamp: Date.now(),
 				traceId: this.opts.getTraceId?.() ?? null,
+				...(childRunId ? { childRunId } : {}),
 				tool: event.tool,
 				decision: event.decision,
 				source: event.source,
@@ -105,6 +107,7 @@ export function formatDecision(record: DecisionRecord): string {
 	const time = new Date(record.timestamp).toLocaleTimeString("zh-CN", { hour12: false });
 	const verdict = (record.decision === "deny" ? "DENY" : "ALLOW").padEnd(5);
 	const trace = record.traceId ? ` [${record.traceId}]` : "";
+	const child = record.childRunId ? " [explorer " + record.childRunId + "]" : "";
 	const why = record.rule ? `命中规则 ${record.rule}` : (record.reason ?? "");
 	const args =
 		record.argsPreview !== undefined
@@ -112,5 +115,5 @@ export function formatDecision(record: DecisionRecord): string {
 			: record.argsChars !== undefined
 				? ` args=${record.argsChars}字`
 				: "";
-	return `${time} ${verdict} ${record.tool} [${record.source}]${trace} ${why}${args}`.trim();
+	return `${time} ${verdict} ${record.tool} [${record.source}]${trace}${child} ${why}${args}`.trim();
 }
