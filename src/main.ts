@@ -7,7 +7,7 @@ import { defaultStreamFn } from "./ai/index.js";
 import type { ChatMessage } from "./ai/index.js";
 import { MODELS, listModels, resolveApiKey, resolveModel } from "./ai/models.js";
 import type { ModelDef } from "./ai/models.js";
-import { agentLoop, type AgentState } from "./agent/agent-loop.js";
+import { agentLoop, type AgentEvent, type AgentState } from "./agent/agent-loop.js";
 import { DEFAULT_COMPACTION, type CompactionOptions } from "./agent/compaction.js";
 import { createTools } from "./agent/tools.js";
 import {
@@ -26,6 +26,8 @@ import { TraceCollector } from "./telemetry/collector.js";
 import { TraceStore } from "./telemetry/store.js";
 import { buildSpanTree, formatAgo, formatSpanTree, listTraces } from "./telemetry/view.js";
 import { AuditLogger, AuditStore, formatDecision } from "./telemetry/audit.js";
+import { TuiApp } from "./ui/app.js";
+import { Terminal } from "./ui/terminal.js";
 
 /**
  * 行队列（ERR-003）：readline/promises 的 question() 在第一次 resolve 后
@@ -175,6 +177,7 @@ function handleModelCommand(arg: string): void {
 	state.model = result.model;
 	session.append({ type: "model_change", provider: result.model.provider, modelId: result.model.modelId });
 	console.log(`[模型] ${state.model.provider}/${state.model.modelId}`);
+	tui?.setTitle(`${state.model.provider}/${state.model.modelId}`);
 }
 
 /** /trace 命令：读落盘 span → 投影成树（默认最近一个任务；/trace 2 = 倒数第二个） */
@@ -217,16 +220,24 @@ console.log(`可用模型:\n${listModels()}\n切换: /model <provider/model>，�
 const systemPrompt =
 	process.env.SYSTEM_PROMPT ??
 	"你是一个运行在用户终端里的 coding agent。用提供的工具完成用户的任务，完成后用一两句话简短总结。用简体中文。";
-// terminal 模式下回显/行编辑依赖 output 流——漏掉它会导致"输入不显示"（ERR-006）
-const rl = readline.createInterface({
-	input: process.stdin,
-	output: process.stdout,
-	terminal: process.stdin.isTTY,
-});
 
-console.log(
-	"提示：执行期间输入消息 = steering（回合边界生效）；/stop = 立即中止；/compact = 手动压缩；/trace = 查看任务 trace；/audit = 查看权限决策；exit = 退出（--resume 可恢复上次会话）",
-);
+// —— L6：TTY 走交互式 TUI；非 TTY（管道/CI）保持 readline 纯文本 ——
+// 对照 pi 的 resolveAppMode：!stdin.isTTY || !stdout.isTTY → print 模式，完全不初始化 TUI。
+const useTui = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+// terminal 模式下回显/行编辑依赖 output 流——漏掉它会导致"输入不显示"（ERR-006）
+const rl = useTui
+	? null
+	: readline.createInterface({
+			input: process.stdin,
+			output: process.stdout,
+			terminal: process.stdin.isTTY,
+		});
+
+if (!useTui) {
+	console.log(
+		"提示：执行期间输入消息 = steering（回合边界生效）；/stop = 立即中止；/compact = 手动压缩；/trace = 查看任务 trace；/audit = 查看权限决策；exit = 退出（--resume 可恢复上次会话）",
+	);
+}
 
 /**
  * 会话行解析（忙碌/空闲两条路径共用——F9 排障：命令解析只在空闲路径做时，
@@ -354,6 +365,9 @@ function resolveApproval(answer: string): void {
 
 /** 向用户提问并等待一行输入（y=本次 / a=本会话总是 / n=拒绝） */
 function requestApproval(request: { tool: string; argsPreview: string }): Promise<ApprovalAnswer> {
+	// TTY：TuiApp 单键 y/a/n（活动区渲染，不占用输入编辑器）
+	if (tui) return tui.requestApproval(request);
+	// 非 TTY：复用 LineQueue 的行通道（EOF/中止 fail-closed）
 	process.stdout.write(`\n[审批] ${request.tool} ${request.argsPreview}\n  允许？(y=本次 / a=本会话总是 / n=拒绝): `);
 	return new Promise<string>((resolve) => {
 		pendingApproval = { resolve };
@@ -380,33 +394,150 @@ const approvalGate = askPatterns.length
 	? createApprovalGate({ patterns: askPatterns, requestApproval })
 	: undefined;
 
-// EOF/关闭时唤醒等待中的审批：未作答 = 拒绝（对照 Claude Code 的 user_abort，fail-closed）
-rl.on("close", () => resolveApproval("abort"));
-
-const lines = new LineQueue(rl, (line) => {
-	// busy 时的行处理：/stop 立即 abort（独立通道）；审批等待期间的行是审批答案；
-	// exit 软退出；/compact 即时排程；其余返回 false 进入缓冲作为 steering 消息
-	if (!busy) return false;
+/** TUI 模式下 busy 时的行处理（语义同 LineQueue.onLine；审批由 TuiApp 单键处理） */
+function handleBusyLine(line: string): boolean {
 	const trimmed = line.trim();
 	if (trimmed === "/stop") {
 		abortController?.abort();
-		resolveApproval("abort"); // 唤醒等待中的审批（fail-closed）
-		return true;
-	}
-	if (pendingApproval) {
-		if (trimmed === "exit") {
-			quitRequested = true;
-			abortController?.abort();
-			resolveApproval("abort");
-			return true;
-		}
-		resolveApproval(trimmed);
 		return true;
 	}
 	const parsed = parseSessionLine(line);
 	if (parsed.quit) quitRequested = true;
 	return parsed.messages.length === 0;
-});
+}
+
+// —— TUI 实例（TTY 模式）——
+let tui: TuiApp | null = null;
+let terminal: Terminal | null = null;
+if (useTui) {
+	tui = new TuiApp({
+		title: `${state.model.provider}/${state.model.modelId}`,
+		onBusyLine: handleBusyLine,
+		onInterrupt: () => abortController?.abort(),
+	});
+	terminal = new Terminal();
+}
+
+// EOF/关闭时唤醒等待中的审批：未作答 = 拒绝（对照 Claude Code 的 user_abort，fail-closed）
+rl?.on("close", () => resolveApproval("abort"));
+
+const lines = useTui
+	? null
+	: new LineQueue(rl!, (line) => {
+			// busy 时的行处理：/stop 立即 abort（独立通道）；审批等待期间的行是审批答案；
+			// exit 软退出；/compact 即时排程；其余返回 false 进入缓冲作为 steering 消息
+			if (!busy) return false;
+			const trimmed = line.trim();
+			if (trimmed === "/stop") {
+				abortController?.abort();
+				resolveApproval("abort"); // 唤醒等待中的审批（fail-closed）
+				return true;
+			}
+			if (pendingApproval) {
+				if (trimmed === "exit") {
+					quitRequested = true;
+					abortController?.abort();
+					resolveApproval("abort");
+					return true;
+				}
+				resolveApproval(trimmed);
+				return true;
+			}
+			const parsed = parseSessionLine(line);
+			if (parsed.quit) quitRequested = true;
+			return parsed.messages.length === 0;
+		});
+
+// TUI 启动：接管 stdin（raw mode），首帧渲染在 scrollback 顶部
+if (tui && terminal) {
+	const app = tui;
+	const term = terminal;
+	term.start(
+		(key) => app.onKey(key),
+		() => app.renderNow(),
+	);
+	app.renderNow();
+}
+
+// —— 事件分流：底账（持久化）与 UI 解耦，两条路径共用 ——
+const handleSessionEvent = (event: AgentEvent): void => {
+	// 底账：每条进入历史的消息都追加进会话文件
+	if (event.type === "message_appended") {
+		messageEntryIds.set(event.message, session.appendMessage(event.message));
+	}
+	// 底账不删：只追加 compaction 条目（重放时投影 = 摘要 + 保留区之后）
+	if (event.type === "compaction_applied") {
+		const firstKept = event.keptMessages[0];
+		session.append({
+			type: "compaction",
+			summary: event.summary,
+			firstKeptEntryId: firstKept ? (messageEntryIds.get(firstKept) ?? null) : null,
+			tokensBefore: event.tokensBefore,
+		});
+	}
+};
+
+/** 非 TTY 的纯文本渲染（管道/CI；与 TUI 共享同一事件流） */
+const handlePlainEvent = (event: AgentEvent): void => {
+	switch (event.type) {
+		case "turn_start":
+			busy = true;
+			streamingLine = false;
+			break;
+		case "message_update":
+			// 流式增量：首个 delta 先打印头部，之后逐段写 stdout（无缓冲直出）
+			if (!streamingLine) {
+				process.stdout.write(`\n🤖 [${event.model.provider}/${event.model.modelId}] `);
+				streamingLine = true;
+			}
+			process.stdout.write(event.delta);
+			break;
+		case "message_end":
+			if (streamingLine) {
+				process.stdout.write("\n"); // 流式打印已输出内容，只补换行
+				streamingLine = false;
+			} else {
+				console.log(`\n🤖 [${event.model.provider}/${event.model.modelId}] ${event.content}`);
+			}
+			break;
+		case "tool_execution_start":
+			console.log(`  ⚙️  ${event.tool} ${event.argsPreview}`);
+			break;
+		case "tool_execution_end":
+			if (event.isError) console.log(`  ⚠️  ${event.tool} 出错（已把错误回填给模型）`);
+			break;
+		case "steering_applied":
+			console.log(`  ↩️  [steering] ${event.content}`);
+			break;
+		case "compaction_applied":
+			console.log(
+				`  🗜️  [compaction] 约 ${event.tokensBefore} token → 摘要 + 保留 ${event.keptMessages.length} 条近期消息`,
+			);
+			break;
+		case "compaction_skipped":
+			console.log(`  🗜️  [compaction] 已跳过：${event.reason}`);
+			break;
+		case "tools_changed":
+			console.log(
+				`  🔧 [tools] +${event.added.join(", ")}${event.removed.length ? ` / -${event.removed.join(", ")}` : ""}`,
+			);
+			break;
+		case "limit_reached":
+			console.log(`\n⛔ 已达单任务最大工具轮次（${event.maxTurns}），进入强制收尾`);
+			break;
+		case "turn_end":
+			busy = false;
+			if (event.reason === "aborted") console.log(`\n⛔ 已中止当前任务`);
+			else if (event.reason === "max_turns") console.log(`\n⛔ 已达最大工具轮次，任务结束`);
+			break;
+		case "agent_end":
+			busy = false;
+			rl?.close();
+			break;
+		default:
+			break; // message_appended 等由 handleSessionEvent 处理
+	}
+};
 
 try {
 	await agentLoop(
@@ -428,9 +559,9 @@ try {
 			getUserMessage: async () => {
 				while (true) {
 					if (quitRequested) return null;
-					if (process.stdin.isTTY) process.stdout.write("\n你: ");
-					const input = await lines.next();
-					if (input === null) return null; // EOF / 管道结束，正常退出
+					if (!tui && process.stdin.isTTY) process.stdout.write("\n你: ");
+					const input = tui ? await tui.nextLine() : await lines!.next();
+					if (input === null) return null; // EOF / 管道结束 / TUI 关闭，正常退出
 					const parsed = parseSessionLine(input);
 					if (parsed.quit) return null;
 					if (!parsed.messages.length) continue;
@@ -439,10 +570,10 @@ try {
 					return parsed.messages[0]!.content;
 				}
 			},
-			// steering：agent 忙碌期间用户输入的行已缓冲在 LineQueue 里，
+			// steering：忙碌期间用户输入的行已缓冲（TUI 编辑器 / 非 TTY 的 LineQueue），
 			// 回合边界逐条取走（one-at-a-time，对齐 pi 默认 QueueMode）
 			getSteeringMessages: async () => {
-				const line = lines.tryNext();
+				const line = tui ? tui.tryNext() : lines!.tryNext();
 				if (line === null) return [];
 				const parsed = parseSessionLine(line);
 				if (parsed.quit) quitRequested = true;
@@ -453,79 +584,20 @@ try {
 			// L5 观测：纯旁路收集（内部吞错，不影响 UI 与循环）
 			traceCollector.onEvent(event);
 			auditLogger.onEvent(event);
-			switch (event.type) {
-				case "turn_start":
-					busy = true;
-					streamingLine = false;
-					break;
-				case "message_update":
-					// 流式增量：首个 delta 先打印头部，之后逐段写 stdout（无缓冲直出）
-					if (!streamingLine) {
-						process.stdout.write(`\n🤖 [${event.model.provider}/${event.model.modelId}] `);
-						streamingLine = true;
-					}
-					process.stdout.write(event.delta);
-					break;
-				case "message_end":
-					if (streamingLine) {
-						process.stdout.write("\n"); // 流式打印已输出内容，只补换行
-						streamingLine = false;
-					} else {
-						console.log(`\n🤖 [${event.model.provider}/${event.model.modelId}] ${event.content}`);
-					}
-					break;
-				case "tool_execution_start":
-					console.log(`  ⚙️  ${event.tool} ${event.argsPreview}`);
-					break;
-				case "tool_execution_end":
-					if (event.isError) console.log(`  ⚠️  ${event.tool} 出错（已把错误回填给模型）`);
-					break;
-				case "steering_applied":
-					console.log(`  ↩️  [steering] ${event.content}`);
-					break;
-				case "message_appended":
-					// 底账：每条进入历史的消息都追加进会话文件
-					messageEntryIds.set(event.message, session.appendMessage(event.message));
-					break;
-				case "compaction_applied": {
-					// 底账不删：只追加 compaction 条目（重放时投影 = 摘要 + 保留区之后）
-					const firstKept = event.keptMessages[0];
-					session.append({
-						type: "compaction",
-						summary: event.summary,
-						firstKeptEntryId: firstKept ? (messageEntryIds.get(firstKept) ?? null) : null,
-						tokensBefore: event.tokensBefore,
-					});
-					console.log(
-						`  🗜️  [compaction] 约 ${event.tokensBefore} token → 摘要 + 保留 ${event.keptMessages.length} 条近期消息`,
-					);
-					break;
-				}
-				case "compaction_skipped":
-					console.log(`  🗜️  [compaction] 已跳过：${event.reason}`);
-					break;
-				case "tools_changed":
-					console.log(
-						`  🔧 [tools] +${event.added.join(", ")}${event.removed.length ? ` / -${event.removed.join(", ")}` : ""}`,
-					);
-					break;
-				case "limit_reached":
-					console.log(`\n⛔ 已达单任务最大工具轮次（${event.maxTurns}），进入强制收尾`);
-					break;
-				case "turn_end":
-					busy = false;
-					if (event.reason === "aborted") console.log(`\n⛔ 已中止当前任务`);
-					else if (event.reason === "max_turns") console.log(`\n⛔ 已达最大工具轮次，任务结束`);
-					break;
-				case "agent_end":
-					busy = false;
-					rl.close();
-					break;
-			}
+			handleSessionEvent(event);
+			if (tui) tui.onEvent(event);
+			else handlePlainEvent(event);
 		},
 	);
 } catch (err) {
 	console.error(`\n出错: ${err instanceof Error ? err.message : String(err)}`);
-	rl.close();
 	process.exitCode = 1;
+} finally {
+	// 退出清理：TUI 恢复 raw mode（close 幂等）；非 TTY 关闭 readline（agent_end 已关则 no-op）
+	if (tui) {
+		tui.close();
+		terminal?.stop();
+	} else {
+		rl?.close();
+	}
 }

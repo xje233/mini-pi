@@ -763,3 +763,62 @@ evals/baseline.json       # 基线（git commit + 每用例 passed）
 基线不区分模型/prompt 版本（当前是脚本化模型，无此需求）。
 
 ---
+
+## F16 · L6 界面：极简 TUI（2026-10-27）
+
+**做了什么**
+
+架构图最后一层：把 readline 线性输出升级为交互式 CLI。对照 pi 的 TUI
+（packages/tui + coding-agent/interactive），只取 main-screen 模式的核心：
+组件契约（render(width) → string[]）、行级差分、底部活动区、raw mode 编辑器
+（历史/光标/Ctrl 快捷键）、状态栏、单键审批。非 TTY（管道/CI）保留原纯文本
+路径（对照 pi 的 print 模式）。
+
+**代码结构**
+
+```
+src/ui/ansi.ts        # SGR/清行/上移/同步输出（CSI 2026）
+src/ui/width.ts       # visibleWidth（CJK/emoji 2 列）、wrap/truncate/pad
+src/ui/components.ts  # Component 契约 + Container + Text + Spacer
+src/ui/terminal.ts    # raw mode、按键解析（CSI/paste）、resize
+src/ui/editor.ts      # 单行编辑器（grapheme 光标/历史/水平滚动/Ctrl 键）
+src/ui/app.ts         # 追加式 transcript + 底部活动区 diff + 状态栏 + 审批
+src/main.ts           # TTY 分流；持久化与 UI 解耦（handleSessionEvent）
+tests/ui.test.mjs     # 20 项断言
+```
+
+**关键设计决策（对照 pi）**
+
+1. **只做 main-screen，不做备用屏**：历史直接进终端 scrollback，活动区
+   （流式预览 + 状态 + 输入框）在底部做行级清屏重绘。pi 的 ScrollView/VStack/
+   flex/鼠标/备用屏全部砍掉——省掉约 2500 行，视觉体验的本质保留。
+2. **Component 契约照抄 pi**：`render(width) => string[]`，每行补齐到 width，
+   父组件只拼接。行级 diff 因此可以直接比较字符串（不需要理解样式）。
+3. **活动区清屏不变量**：渲染时每行带 `\r\n`（光标停在活动区下方），清除时
+   `上移 N 行 + N 次 (2K + \r\n)` 回到原位；整帧用 CSI 2026 同步输出包裹防闪烁。
+   比 pi 的全文档 diff 简单，但要求"活动区高度 < 终端高度"。
+4. **raw mode 的 Enter 兼容**：不同终端/pty 把 Enter 送成 `\r` 或 `\n`——
+   Terminal 层统一规范化（伪 TTY 实测踩到：不规范化时任务永远不提交）。
+5. **TUI 与纯文本共享同一事件流**：AgentEvent → handleSessionEvent（持久化，
+   两条路径共用）+ TuiApp / handlePlainEvent（渲染）。trace/audit 仍是旁路
+   消费者——哑内核原则在 L6 依然成立。
+6. **审批复用单键**：活动区显示 `[审批] tool args`，y/a/n 直接 resolve，
+   不占用输入编辑器；非 TTY 仍走行通道（fail-closed）。
+7. **非 TTY 完全不走 TUI**：`!stdin.isTTY || !stdout.isTTY` → 原 readline
+   路径（对照 pi 的 resolveAppMode）。测试/CI/管道行为与之前完全一致。
+
+**验证**
+
+- typecheck 通过；`npm test` 83 项断言全绿（新增 ui 20 项：CJK 宽度/换行/
+  按键解析/编辑器/App 渲染/审批/steering）。
+- 非 TTY 冒烟：管道任务正常（`🤖 [deepseek/deepseek-chat] 2`）。
+- 伪 TTY（`script -qec`）端到端：初始输入框 → 输入任务 → 流式 `🤖 2` →
+  `─ 完成（0.9s）` → Ctrl+C 退出码 0。审批场景：`⚙ run_command` →
+  `[审批]` → 单键 y → `已批准（本次）` → `✓ run_command 7055ms`（含审批
+  等待）→ 完成。
+
+**未尽事项**：单行输入（不做多行/补全/undo）；Markdown 渲染未做（纯文本 +
+整行着色）；活动区不做滚动（超长流式只显示尾部）；resize 只重绘活动区；
+动画帧率固定 250ms（pi 是 16ms 合帧 + 80ms spinner）。
+
+---
