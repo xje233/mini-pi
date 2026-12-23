@@ -1,10 +1,10 @@
 // L6 UI 回归：可见宽度 / 换行 / 按键解析 / 编辑器 / App 渲染与审批
-import { visibleWidth, wrapText, truncateToWidth, padToWidth } from "file:///home/xje/workplace/mini-pi/src/ui/width.ts";
-import { stripAnsi } from "file:///home/xje/workplace/mini-pi/src/ui/ansi.ts";
-import { parseKey } from "file:///home/xje/workplace/mini-pi/src/ui/terminal.ts";
-import { Editor } from "file:///home/xje/workplace/mini-pi/src/ui/editor.ts";
-import { Text } from "file:///home/xje/workplace/mini-pi/src/ui/components.ts";
-import { TuiApp } from "file:///home/xje/workplace/mini-pi/src/ui/app.ts";
+import { visibleWidth, wrapText, truncateToWidth, padToWidth } from "../src/ui/width.ts";
+import { stripAnsi } from "../src/ui/ansi.ts";
+import { parseKey } from "../src/ui/terminal.ts";
+import { Editor } from "../src/ui/editor.ts";
+import { Text } from "../src/ui/components.ts";
+import { TuiApp } from "../src/ui/app.ts";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {

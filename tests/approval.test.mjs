@@ -2,13 +2,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
-import { agentLoop } from "file:///home/xje/workplace/mini-pi/src/agent/agent-loop.ts";
-import { composeGates, createApprovalGate, createEnforceGate } from "file:///home/xje/workplace/mini-pi/src/agent/tool-registry.ts";
-import { AuditLogger, AuditStore } from "file:///home/xje/workplace/mini-pi/src/telemetry/audit.ts";
+import { agentLoop } from "../src/agent/agent-loop.ts";
+import { composeGates, createApprovalGate, createEnforceGate } from "../src/agent/tool-registry.ts";
+import { AuditLogger, AuditStore } from "../src/telemetry/audit.ts";
 
-const require = createRequire("/home/xje/workplace/mini-pi/src/");
-const { Type } = require("@sinclair/typebox");
+import { Type } from "@sinclair/typebox";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {

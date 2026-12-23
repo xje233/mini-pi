@@ -2,9 +2,9 @@
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TraceCollector } from "file:///home/xje/workplace/mini-pi/src/telemetry/collector.ts";
-import { TraceStore } from "file:///home/xje/workplace/mini-pi/src/telemetry/store.ts";
-import { buildSpanTree, formatSpanTree, listTraces } from "file:///home/xje/workplace/mini-pi/src/telemetry/view.ts";
+import { TraceCollector } from "../src/telemetry/collector.ts";
+import { TraceStore } from "../src/telemetry/store.ts";
+import { buildSpanTree, formatSpanTree, listTraces } from "../src/telemetry/view.ts";
 
 let failures = 0;
 const check = (name, ok, detail = "") => {

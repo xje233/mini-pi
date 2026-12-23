@@ -1,9 +1,7 @@
 // 软路由回归：search_tools 检索注入 / 差分声明 / 循环集成
-import { createRequire } from "node:module";
-import { agentLoop } from "file:///home/xje/workplace/mini-pi/src/agent/agent-loop.ts";
-import { createSearchToolsTool, diffToolSets, toolChangesMessage } from "file:///home/xje/workplace/mini-pi/src/agent/soft-routing.ts";
-const require = createRequire("/home/xje/workplace/mini-pi/src/");
-const { Type } = require("@sinclair/typebox");
+import { agentLoop } from "../src/agent/agent-loop.ts";
+import { createSearchToolsTool, diffToolSets, toolChangesMessage } from "../src/agent/soft-routing.ts";
+import { Type } from "@sinclair/typebox";
 
 const model = { provider: "t", modelId: "t", apiModel: "t", baseUrl: "http://x", apiKeyEnv: "X", label: "t", contextWindow: 128000 };
 const mk = (name, domain, content = "t") => ({ name, domain, description: content, label: name, parameters: Type.Object({}) });
@@ -21,6 +19,7 @@ const mk = (name, domain, content = "t") => ({ name, domain, description: conten
 	const r3 = await search.execute({ query: "不存在的关键词" });
 	const ok = hitFs && hitNet && r3.includes("没有匹配");
 	console.log(`1 search_tools: ${ok ? "✅" : "❌"} fs注入=${hitFs} net注入=${hitNet} 未命中提示=${r3.includes("没有匹配")}`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 2：差分
@@ -33,6 +32,7 @@ const mk = (name, domain, content = "t") => ({ name, domain, description: conten
 	const d4 = diffToolSets(["a"], [a]); // 无变化
 	const ok = d1 === null && d2?.removed.includes("b") && d3?.added.includes("b") && d4 === null;
 	console.log(`2 diffToolSets: ${ok ? "✅" : "❌"} ${JSON.stringify(d2)} ${JSON.stringify(d3)}`);
+	if (!ok) process.exitCode = 1;
 	console.log(`   差分消息: ${toolChangesMessage({ added: ["x"], removed: [] })}`);
 }
 
@@ -69,5 +69,6 @@ const mk = (name, domain, content = "t") => ({ name, domain, description: conten
 	const hasReadFile = req2.tools.includes("read_file");
 	const ok = turn === 2 && hasSystemDecl && hasReadFile && events.includes("tools_changed(read_file)");
 	console.log(`3 循环集成: ${ok ? "✅" : "❌"} 请求2 tools=${JSON.stringify(req2.tools)} 声明=${hasSystemDecl}`);
+	if (!ok) process.exitCode = 1;
 	console.log(`   事件: ${events.join(" → ")}`);
 }

@@ -1,5 +1,7 @@
 # mini-pi
 
+[![CI](https://github.com/xje233/mini-pi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xje233/mini-pi/actions/workflows/ci.yml)
+
 从 0 手写的极简 coding agent harness —— 对照 pi（生产级 agent 框架）源码逐层学习
 agent 的工程实现方式。
 
@@ -10,6 +12,12 @@ agent 的工程实现方式。
 - 内核与 UI 解耦。运行时使用 TypeBox 校验参数、@vscode/ripgrep 搜索文件、picomatch 匹配路径。
 - 13 个确定性测试文件（`npm test`）+ 9 个评测场景（`npm run eval`）+ 类型检查
 - 每层实现日志见 [DEVLOG.md](./DEVLOG.md)；故障复盘见 [ERRORS.md](./ERRORS.md)
+
+## 持续集成
+
+向 `main` 推送或提交目标分支为 `main` 的 PR 时，GitHub Actions 在 Ubuntu 上分别使用
+Node.js 20 和 22 运行 `npm ci`、`npm run typecheck`、`npm test` 和 `npm run eval`。
+测试和评测使用模拟模型，无需 API 密钥。点击上方徽章可查看运行记录或手动触发 CI。
 
 ## 能力总览
 

@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Run tests
+        shell: bash
+        run: |
+          set -eo pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          # Also catch standalone tests that only print a failure.
+          if grep -Fq '❌' "$RUNNER_TEMP/tests.log"; then
+            echo "::error::A test reported failure"
+            exit 1
+          fi
+      - run: npm run eval

@@ -1,16 +1,17 @@
 // 会话持久化 + 压缩回归
-import { rmSync } from "node:fs";
-import { SessionManager, replaySession } from "file:///home/xje/workplace/mini-pi/src/session/session-manager.ts";
-import { estimateTokens, findCutIndex, shouldCompact, DEFAULT_COMPACTION } from "file:///home/xje/workplace/mini-pi/src/agent/compaction.ts";
-import { agentLoop } from "file:///home/xje/workplace/mini-pi/src/agent/agent-loop.ts";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { SessionManager, replaySession } from "../src/session/session-manager.ts";
+import { estimateTokens, findCutIndex, shouldCompact, DEFAULT_COMPACTION } from "../src/agent/compaction.ts";
+import { agentLoop } from "../src/agent/agent-loop.ts";
 
 const model = { provider: "t", modelId: "t", apiModel: "t", baseUrl: "http://x", apiKeyEnv: "X", label: "t", contextWindow: 128000 };
 const mk = (role, content) => ({ role, content });
 
 // 1：JSONL roundtrip（含压缩投影）+ resume 续写
-{
-	const dir = "/tmp/mini-pi-sess-test";
-	rmSync(dir, { recursive: true, force: true });
+const dir = mkdtempSync(join(tmpdir(), "mini-pi-sess-test-"));
+try {
 	const sm = new SessionManager(dir);
 	sm.appendMessage(mk("user", "任务A"));
 	sm.appendMessage(mk("assistant", "好的"));
@@ -25,6 +26,9 @@ const mk = (role, content) => ({ role, content });
 	sm2.appendMessage(mk("user", "继续"));
 	const ok2 = sm2.readEntries().length === before + 1;
 	console.log(`1 JSONL roundtrip: ${ok1 && ok2 ? "✅" : "❌"} history=${r.history.length} resume续写=${ok2}`);
+	if (!(ok1 && ok2)) process.exitCode = 1;
+} finally {
+	rmSync(dir, { recursive: true, force: true });
 }
 
 // 2：切点安全（不拆 tool 对）
@@ -41,6 +45,7 @@ const mk = (role, content) => ({ role, content });
 	const role = history[cut]?.role;
 	const ok = (role === "user" || role === "assistant") && shouldCompact(200000, 128000, DEFAULT_COMPACTION);
 	console.log(`2 切点安全: ${ok ? "✅" : "❌"} cut=${cut}(${role})`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 3：循环集成（自动压缩）
@@ -77,4 +82,5 @@ const mk = (role, content) => ({ role, content });
 	const normal = requests.find((m) => !m[0]?.content.includes("summarization"));
 	const ok = compaction && normal?.some((m) => m.content?.includes("<summary>")) && requests.length === 2;
 	console.log(`3 循环自动压缩: ${ok ? "✅" : "❌"} ${estimateTokens(initialHistory)} → ${normal ? estimateTokens(normal.slice(1)) : "?"} token`);
+	if (!ok) process.exitCode = 1;
 }

@@ -2,13 +2,11 @@
 // 1. 用户中止 mid-stream：partial toolCalls 不执行但回填配对
 // 2. 超时 mid-stream：走 error 通道，agentLoop 整体 reject（轮次级故障）
 // 3. 压缩摘要途中中止：优雅 turn_end(aborted)，不顶层崩溃
-import { createRequire } from "node:module";
-import { agentLoop } from "file:///home/xje/workplace/mini-pi/src/agent/agent-loop.ts";
-const require = createRequire("/home/xje/workplace/mini-pi/src/");
-const { Type } = require("@sinclair/typebox");
+import assert from "node:assert/strict";
+import { agentLoop } from "../src/agent/agent-loop.ts";
+import { Type } from "@sinclair/typebox";
 
 const model = { provider: "t", modelId: "t", apiModel: "t", baseUrl: "http://x", apiKeyEnv: "X", label: "t", contextWindow: 128000 };
-const mkTool = (name) => ({ name, description: "t", parameters: Type.Object({}), label: "t", execute: async () => "ok" });
 
 // ── 用例 1 ──
 {
@@ -18,7 +16,7 @@ const mkTool = (name) => ({ name, description: "t", parameters: Type.Object({}),
 	await agentLoop(
 		{
 			systemPrompt: "t",
-			tools: [mkTool("slow")],
+			tools: [{ name: "slow", description: "t", parameters: Type.Object({}), label: "t", execute: async () => { executed++; return "ok"; } }],
 			state: { model },
 			streamFn: async function* () {
 				yield { type: "text_delta", delta: "写到一半" };
@@ -38,7 +36,8 @@ const mkTool = (name) => ({ name, description: "t", parameters: Type.Object({}),
 	console.log("  execute 调用:", executed, "（应为 0——计数器在工具内，未执行说明没进 execute）");
 	console.log("  事件:", events.map((e) => `${e.type}${e.isError ? "(isError)" : ""}${e.reason ? `(${e.reason})` : ""}`).join(" → "));
 	const paired = events.some((e) => e.type === "tool_execution_end" && e.isError);
-	console.log("  ✅", executed === 0 && paired && events.at(-2)?.type === "turn_end" && events.at(-2).reason === "aborted" ? "通过（半截不执行、配对完整、优雅结束）" : "失败");
+	assert.ok(executed === 0 && paired && events.at(-2)?.type === "turn_end" && events.at(-2).reason === "aborted");
+	console.log("  ✅ 通过（半截不执行、配对完整、优雅结束）");
 }
 
 // ── 用例 2 ──
@@ -67,7 +66,8 @@ const mkTool = (name) => ({ name, description: "t", parameters: Type.Object({}),
 	});
 	console.log("\n用例2 超时走 error 通道：");
 	console.log("  agentLoop 拒绝:", JSON.stringify(rejected), "（应为超时信息，非静默截断）");
-	console.log("  ✅", rejected.includes("超时") ? "通过" : "失败");
+	assert.ok(rejected.includes("超时"));
+	console.log("  ✅ 通过");
 }
 
 // ── 用例 3 ──
@@ -112,5 +112,6 @@ const mkTool = (name) => ({ name, description: "t", parameters: Type.Object({}),
 	console.log("\n用例3 压缩途中中止：");
 	console.log("  事件:", events.map((e) => `${e.type}${e.reason ? `(${e.reason})` : ""}`).join(" → "));
 	const ok = events.some((e) => e.type === "turn_end" && e.reason === "aborted") && !events.some((e) => e.type === "uncaught");
-	console.log("  ✅", ok ? "通过（优雅 turn_end(aborted)，无顶层崩溃）" : "失败");
+	assert.ok(ok);
+	console.log("  ✅ 通过（优雅 turn_end(aborted)，无顶层崩溃）");
 }

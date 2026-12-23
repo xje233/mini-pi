@@ -1,8 +1,6 @@
 // 控制面回归：截断保护 / steering / abort / maxTurns
-import { createRequire } from "node:module";
-import { agentLoop } from "file:///home/xje/workplace/mini-pi/src/agent/agent-loop.ts";
-const require = createRequire("/home/xje/workplace/mini-pi/src/");
-const { Type } = require("@sinclair/typebox");
+import { agentLoop } from "../src/agent/agent-loop.ts";
+import { Type } from "@sinclair/typebox";
 
 const model = { provider: "t", modelId: "t", apiModel: "t", baseUrl: "http://x", apiKeyEnv: "X", label: "t", contextWindow: 128000 };
 const mkTool = (name, execute) => ({ name, description: "t", parameters: Type.Object({}), label: "t", execute });
@@ -38,6 +36,7 @@ const mkTool = (name, execute) => ({ name, description: "t", parameters: Type.Ob
 		&& events.at(-1)?.type === "agent_end"
 		&& events.some((e) => e.type === "message_end" && e.content === "重发完成");
 	console.log(`1 截断保护: ${ok ? "✅" : "❌"} executed=${executed}`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 2：steering（回合边界注入，one-at-a-time）
@@ -65,6 +64,7 @@ const mkTool = (name, execute) => ({ name, description: "t", parameters: Type.Ob
 	);
 	const ok = polls === 2 && JSON.stringify(userMsgsPerRequest[1]) === JSON.stringify(["执行任务", "转向"]) && events.some((e) => e.type === "steering_applied");
 	console.log(`2 steering: ${ok ? "✅" : "❌"} 请求2=${JSON.stringify(userMsgsPerRequest[1])}`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 3：工具执行中 abort（信号挂在 execute 上）+ 会话存活
@@ -92,6 +92,7 @@ const mkTool = (name, execute) => ({ name, description: "t", parameters: Type.Ob
 	);
 	const abortedTurn = events.some((e) => e.type === "turn_end" && e.reason === "aborted");
 	console.log(`3 工具中 abort: ${abortedTurn && events.at(-1)?.type === "agent_end" ? "✅" : "❌"} executed=${executed}`);
+	if (!(abortedTurn && events.at(-1)?.type === "agent_end")) process.exitCode = 1;
 }
 
 // 4：maxTurns 强制收尾
@@ -116,4 +117,5 @@ const mkTool = (name, execute) => ({ name, description: "t", parameters: Type.Ob
 	);
 	const ok = turns === 4 && executed === 3 && events.some((e) => e.type === "turn_end" && e.reason === "max_turns");
 	console.log(`4 maxTurns: ${ok ? "✅" : "❌"} turns=${turns} executed=${executed}`);
+	if (!ok) process.exitCode = 1;
 }

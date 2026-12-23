@@ -1,8 +1,6 @@
 // 流式层回归：SSE 组装 / 500 重试 / 流中途 abort（本地 mock SSE 服务器）
-import { createRequire } from "node:module";
 import http from "node:http";
-const require = createRequire("/home/xje/workplace/mini-pi/src/");
-const { defaultStreamFn } = require("/home/xje/workplace/mini-pi/src/ai/index.ts");
+import { defaultStreamFn } from "../src/ai/index.ts";
 
 const model = { provider: "mock", modelId: "m", apiModel: "m", baseUrl: "http://127.0.0.1:0", apiKeyEnv: "X", label: "t", contextWindow: 128000 };
 let attempts = 0;
@@ -47,6 +45,7 @@ const noTools = [];
 	const done = events.find((e) => e.type === "done");
 	const ok = deltas === "你好" && done.message.toolCalls[0]?.arguments === '{"path":"x.txt"}' && done.message.stopReason === "tool_calls";
 	console.log(`A 流式组装: ${ok ? "✅" : "❌"} ${deltas} / ${done.message.toolCalls[0]?.arguments}`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 场景 B：500 → 重试成功
@@ -57,6 +56,7 @@ const noTools = [];
 	for await (const ev of defaultStreamFn(messages, model, noTools)) events.push(ev);
 	const ok = attempts === 2 && events.some((e) => e.type === "done");
 	console.log(`B 500 重试: ${ok ? "✅" : "❌"} 尝试 ${attempts} 次`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 场景 C：流中途 abort → done(aborted)（用户中止专属通道；超时走 error 由 review 测试覆盖）
@@ -70,6 +70,7 @@ const noTools = [];
 	const done = events.find((e) => e.type === "done");
 	const ok = done?.message.stopReason === "aborted";
 	console.log(`C 流中 abort: ${ok ? "✅" : "❌"} stopReason=${done?.message.stopReason}`);
+	if (!ok) process.exitCode = 1;
 }
 
 server.close();

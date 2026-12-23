@@ -1,9 +1,7 @@
 // 工具路由第一步回归：registry / 暴露过滤 / 执行门控 / 循环集成
-import { createRequire } from "node:module";
-import { agentLoop } from "file:///home/xje/workplace/mini-pi/src/agent/agent-loop.ts";
-import { ToolRegistry, matchToolPattern, filterVisibleTools, createEnforceGate } from "file:///home/xje/workplace/mini-pi/src/agent/tool-registry.ts";
-const require = createRequire("/home/xje/workplace/mini-pi/src/");
-const { Type } = require("@sinclair/typebox");
+import { agentLoop } from "../src/agent/agent-loop.ts";
+import { ToolRegistry, matchToolPattern, filterVisibleTools, createEnforceGate } from "../src/agent/tool-registry.ts";
+import { Type } from "@sinclair/typebox";
 
 const mk = (name, domain) => ({ name, domain, description: "t", label: name, parameters: Type.Object({}) });
 
@@ -15,6 +13,7 @@ const mk = (name, domain) => ({ name, domain, description: "t", label: name, par
 	reg.register(mk("run_command", "shell"));
 	const ok = reg.all().length === 2 && reg.get("read_file")?.domain === "fs";
 	console.log(`1 registry: ${ok ? "✅" : "❌"} count=${reg.all().length}`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 2：模式匹配
@@ -28,6 +27,7 @@ const mk = (name, domain) => ({ name, domain, description: "t", label: name, par
 		!matchToolPattern("fs:*", t) &&
 		!matchToolPattern("read_*", t);
 	console.log(`2 模式匹配: ${ok ? "✅" : "❌"}`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 3：暴露过滤
@@ -37,6 +37,7 @@ const mk = (name, domain) => ({ name, domain, description: "t", label: name, par
 	const visible2 = filterVisibleTools(tools, ["fs:*"]);
 	const ok = visible.length === 2 && !visible.some((t) => t.name === "run_command") && visible2.length === 1 && visible2[0].name === "run_command";
 	console.log(`3 暴露过滤: ${ok ? "✅" : "❌"} deny精确=${visible.length} deny=fs:*后仅剩shell`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 4：执行门控（参数级）
@@ -51,6 +52,7 @@ const mk = (name, domain) => ({ name, domain, description: "t", label: name, par
 	const curlHit = await gate({ tool, args: { command: "curl http://x" } });
 	const ok = rmHit?.block === true && rmHit.reason === "禁止 rm" && !lsPass && curlHit?.block === true;
 	console.log(`4 执行门控: ${ok ? "✅" : "❌"} rm拦截/ls放行/curl(领域规则)拦截`);
+	if (!ok) process.exitCode = 1;
 }
 
 // 5：循环集成——被门控的工具：不执行、isError 回填、模型收到拒绝原因
@@ -80,4 +82,5 @@ const mk = (name, domain) => ({ name, domain, description: "t", label: name, par
 	const blocked = events.some((e) => e.type === "tool_execution_end" && e.isError);
 	const ok = executed === 0 && blocked && events.at(-1)?.type === "agent_end";
 	console.log(`5 循环集成: ${ok ? "✅" : "❌"} executed=${executed} blocked=${blocked}`);
+	if (!ok) process.exitCode = 1;
 }
