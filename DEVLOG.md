@@ -822,3 +822,38 @@ tests/ui.test.mjs     # 20 项断言
 动画帧率固定 250ms（pi 是 16ms 合帧 + 80ms spinner）。
 
 ---
+
+## F17 · 代码定位与局部编辑（2026-12-23）
+
+**从任务拆解工具**
+
+以修改 MAX_TURNS 为例。已知变量名可以直接 grep，未知项目布局时先用 glob 缩小范围。
+找到片段后让 edit 校验目标并写回，模型只提供变化的部分。工具组合取决于已有信息，
+无须强制每次都调用三个工具。模型负责判断意图，程序负责遍历、匹配、校验和写入。
+
+**实现入口与取舍**
+
+1. `src/agent/tools.ts` 将三个 AgentTool 加入 createTools。沿用 fs 域、TypeBox、注册表、
+   审批和事件流，Agent Loop 无须感知工具细节。精确名规则独立生效，已有 write_file
+   规则若也要保护 edit，需单独配置。专用搜索工具允许在不开放命令执行时定位代码。
+2. `src/agent/search.ts` 共用进程与输出管理。用 @vscode/ripgrep 随 npm 安装平台二进制，
+   按需加载，spawn 直接传参数，避免 Shell 解释。先由 rg 过滤忽略项，再用 picomatch 匹配
+   文件名或相对路径（见 ERR-007）。代价是 grep 的 glob 只过滤结果，大仓库应优先传 path 缩小扫描范围。
+   按路径排序便于复现，换取的是较低的并行度。搜索目录下隐藏项、node_modules 和 dist 默认跳过。
+   grep 对超长行只给预览。按行消费输出，默认 100 行，正文上限 32 KiB，超限停止子进程，
+   区分未命中、正则错误、取消与超时。含换行的文件名暂不支持。
+3. `src/agent/edit.ts` 以旧文本作为编辑前提，歧义时让模型补上下文。replaceAll 需显式启用，
+   回调保留 $& 等特殊文本。仅处理单硬链接 UTF-8 普通文件，保留原有未修改字节和 rwx 权限。
+   同目录临时文件写完后复读原文再 rename，避免暴露半写文件。代价是整文件读写和新 inode，
+   不保证保留 ACL 等元数据。复查和重命名之间仍有并发窗口，不能当作文件锁。
+4. `src/agent/workspace-path.ts` 用真实路径限制三个工具的目标范围。此检查不能防止并发路径替换，
+   也不改变旧工具的权限。需要强隔离时仍需系统沙箱。
+
+**验证**
+
+WSL2 Ubuntu，Node 22.23.1。npm run typecheck、npm test（11 个文件）、npm run eval
+（7/7，原基线 6/6）及 git diff --check 通过。tests/code-tools.test.mjs 在临时目录核对返回内容、
+忽略规则、截断、取消、歧义拒写、UTF-8、CRLF、权限等。evals/cases/07-code-tools.eval.mjs
+通过脚本化模型驱动真实工具，核对调用轨迹与最终文件。未调用付费模型，未改历史基线。
+
+---

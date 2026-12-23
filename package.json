@@ -14,10 +14,13 @@
 		"eval": "tsx src/eval/runner.ts"
 	},
 	"dependencies": {
-		"@sinclair/typebox": "^0.34.33"
+		"@sinclair/typebox": "^0.34.33",
+		"@vscode/ripgrep": "^1.18.0",
+		"picomatch": "^4.0.7"
 	},
 	"devDependencies": {
 		"@types/node": "^22.15.0",
+		"@types/picomatch": "^4.0.3",
 		"tsx": "^4.19.0",
 		"typescript": "^5.8.0"
 	}

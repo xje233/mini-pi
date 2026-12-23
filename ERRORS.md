@@ -257,3 +257,32 @@ ERR-003 修复时从 `readline/promises` 换到 `node:readline`，接口配置�
 
 
 
+
+## ERR-007 | 2026-12-23 | 显式文件模式覆盖忽略规则
+
+**现象** 在临时目录创建 ignored.ts 和 visible.ts，将前者加入 .gitignore。
+rg --files --no-require-git --glob '**/*.ts' 仍返回两个文件。
+
+**原因** ripgrep 的显式正向 glob 优先级高于忽略文件。直接把模型的模式传给 --glob 会改变搜索范围。
+
+**修复与验证** 保留 rg 的默认忽略逻辑，只传固定排除项。使用 picomatch 对输出路径二次匹配。
+代码工具测试覆盖通配符和 grep 的 glob 参数，确认 ignored.ts 不会重新出现。
+
+## ERR-008 | 2026-12-23 | 搜索断言的顺序与换行
+
+**现象** 首次断言把 src/sub 放在 src/info.txt 之前，后续新用例又把换行写成字面量反斜杠和 n。
+**原因** 预期按文件创建顺序编写，且生成测试时重复转义。
+**修复与验证** 按路径排序和真实换行构造预期，保留严格相等断言，独立测试与全量回归均通过。
+
+## ERR-009 | 2026-12-23 | WSL 调用环境与临时目录
+
+**现象** 沙箱初始化失败，获准在 WSL 验证后默认 PATH 未找到 Linux Node。
+跨 Shell 传递 PATH 时发生语法错误，另一次探测中目录变量提前展开，cd 进入主目录，
+误建 .gitignore、ignored.ts、visible.ts，搜索命令未执行。
+
+**原因** 多层命令解释导致变量在目标 Bash 执行前被替换，空目录参数触发 cd 默认行为。
+**修复与验证** 使用已安装的 Linux Node 22 路径。核对三个文件均为探测时新建，按 inode 与内容
+检查后删除并确认不存在。改用 TemporaryDirectory 和显式 cwd 重做探测。
+回归测试用 mkdtemp 隔离，在 finally 恢复工作目录并清理。
+
+---

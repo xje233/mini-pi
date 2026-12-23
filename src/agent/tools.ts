@@ -1,12 +1,11 @@
-// 简易内置工具（对照 pi: packages/coding-agent/src/core/tools/ 的 read/write/bash）。
-// 按学习计划暂不做参数校验与权限控制（阶段 5 再加），只保留工具描述——
-// 模型对"我能干什么"的全部认知来自 description + 参数 schema，必须写清楚。
 import { exec } from "node:child_process";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { Type } from "@sinclair/typebox";
 import type { ToolSchema } from "../ai/index.js";
+import { editTool } from "./edit.js";
+import { globTool, grepTool } from "./search.js";
 
 const execAsync = promisify(exec);
 
@@ -36,7 +35,7 @@ export const createTools = (): AgentTool[] => [
 		name: "write_file",
 		label: "写文件",
 		domain: "fs",
-		description: "把文本写入文件，目录不存在会自动创建，已存在则覆盖。参数：path、content。",
+		description: "把文本写入文件，目录不存在会自动创建，已存在则覆盖。局部修改优先使用 edit。参数：path、content。",
 		parameters: Type.Object({
 			path: Type.String({ description: "目标文件路径" }),
 			content: Type.String({ description: "要写入的完整内容" }),
@@ -91,4 +90,7 @@ export const createTools = (): AgentTool[] => [
 			}
 		},
 	},
+	globTool,
+	grepTool,
+	editTool,
 ];

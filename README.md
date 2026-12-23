@@ -7,14 +7,13 @@ agent 的工程实现方式。
 可观测性（trace）……每一层能力都亲手实现，每个关键设计决策都对照生产实现
 （pi / Claude Code / Codex / OTel semconv）记录取舍与出处，并做真机端到端验证。
 
-- 约 2900 行 TypeScript（`src/`），内核零 UI / 零框架依赖（唯一运行时依赖是
-  `@sinclair/typebox`，用于工具参数 schema）
-- 9 个确定性测试文件（`npm test` 全绿）+ 确定性 eval 套件（`npm run eval`）+ `tsc --noEmit` 类型检查
+- 内核与 UI 解耦。运行时使用 TypeBox 校验参数、@vscode/ripgrep 搜索文件、picomatch 匹配路径。
+- 11 个确定性测试文件（`npm test`）+ 7 个评测场景（`npm run eval`）+ 类型检查
 - 每层实现日志见 [DEVLOG.md](./DEVLOG.md)；故障复盘见 [ERRORS.md](./ERRORS.md)
 
 ## 能力总览
 
-按实现顺序排列（对应 [DEVLOG.md](./DEVLOG.md) 的 F1–F15）：
+按实现顺序排列（对应 [DEVLOG.md](./DEVLOG.md) 的 F1–F17）：
 
 | # | 能力 | 要点 |
 |---|------|------|
@@ -33,6 +32,8 @@ agent 的工程实现方式。
 | F13 | 护栏审计 | `tool_decision` 事件（source 归因：config/rule/hook/user_*）→ JSONL 审计账本 + `/audit`；暴露层隐藏启动留痕 |
 | F14 | 交互式审批 | `ASK_TOOLS` 命中时暂停询问（y/a/n），EOF/中止 fail-closed；人工决策归因入审计 |
 | F15 | Eval | 脚本化模型 + 真实工具 + trace 断言的确定性 eval 套件；基线对比，失败 exit 1 |
+| F16 | 界面 | 极简 TUI：组件化行级 diff、底部活动区、raw mode 编辑器（历史/光标）、单键审批；非 TTY 自动降级纯文本 |
+| F17 | 代码工具 | `glob` 发现文件、`grep` 搜索内容、`edit` 精确替换。详见 [实现日志](./DEVLOG.md) |
 
 ## 快速开始
 
@@ -62,6 +63,31 @@ npm start -- --resume        # 恢复上次会话（-- 之后是脚本参数）
 | `kimi/kimi-k2` | `MOONSHOT_API_KEY` | 256k |
 
 ## 使用
+
+### 交互式界面（TTY）
+
+启动后是 pi 风格的极简 TUI：底部固定输入框与状态栏，历史输出追加进终端
+scrollback，流式回复在活动区原地更新。
+
+- 输入历史：↑ / ↓；光标：← / →、Home / End；行编辑：Ctrl+A / E / U / K / W
+- Enter 提交；执行期间的提交 = steering（回合边界生效，one-at-a-time）
+- Ctrl+C：空闲时退出、执行中中止；Ctrl+D（空行）退出
+- 管道 / CI（非 TTY）自动降级为纯文本输出，不初始化 TUI
+
+### 代码工具
+
+以下为模型调用参数。路径相对启动目录，搜索结果相对指定的搜索目录。
+用 npm 安装时请保留可选依赖，以便自动安装当前平台的 ripgrep。
+
+| 工具 | 参数示例 | 行为 |
+|---|---|---|
+| `glob` | `{"pattern":"src/**/*.ts"}` | 列出路径，无斜线的模式匹配文件名 |
+| `grep` | `{"pattern":"MAX_TURNS","glob":"*.ts","literal":true,"context":2}` | 返回路径、行号与内容，默认正则，可设 ignoreCase |
+| `edit` | `{"path":"src/main.ts","oldString":"MAX_TURNS ?? 30","newString":"MAX_TURNS ?? 50"}` | 区分大小写和换行，默认唯一匹配，批量替换需 replaceAll |
+
+搜索支持目录 `path` 和行数 `limit`（默认 100，上限 500），最多 32 KiB 正文，10 秒超时。
+已有按工具名配置的权限需要分别考虑新工具，例如 `ASK_TOOLS=write_file,edit,run_command`。
+只限制 `write_file` 不会自动限制 `edit`。`glob`、`grep`、`edit` 均属于 `fs:*`，`run_command` 属于 `shell:*`。
 
 ### 斜杠命令
 
@@ -104,8 +130,8 @@ npm start -- --resume        # 恢复上次会话（-- 之后是脚本参数）
 ### 分层视角
 
 项目沿通用 agent 分层视角（L1 推理 → L6 界面）自内向外推进：先打牢推理与上下文
-底座，再向上补动作（工具/路由）与观测（Trace / 审计 / 审批 / Eval），界面保持最简
-CLI。当前实现覆盖 L1–L3 主体与 L5 的完整观测链路，完整形态见下图：
+底座，再向上补动作（工具/路由）与观测（Trace / 审计 / 审批 / Eval），最后是极简
+TUI 界面。当前实现覆盖 L1–L3 主体、L5 的完整观测链路与 L6，完整形态见下图：
 
 ![agent 分层参考](docs/structure.png)
 
@@ -113,21 +139,25 @@ CLI。当前实现覆盖 L1–L3 主体与 L5 的完整观测链路，完整形�
 
 ```
 src/
-├── main.ts                  # 会话层：readline UI、斜杠命令、流式渲染（循环不感知 UI）
+├── main.ts                  # 会话层：TUI/纯文本分流、斜杠命令、审批（循环不感知 UI）
 ├── ai/                      # LLM 层
 │   ├── index.ts             #   StreamFn 契约、流式实现、连接重试、消息 ↔ wire 转换
 │   ├── sse.ts               #   手工 SSE 解析（TextDecoder 跨 chunk 多字节）
 │   └── models.ts            #   模型注册表 + 二级寻址 + Key 解析
 ├── agent/                   # Agent 内核（哑内核：不打印、不读 env、只发事件）
 │   ├── agent-loop.ts        #   双层循环、事件流、steering / abort / 迭代上限
-│   ├── tools.ts             #   4 个内置工具（带 domain/tags 元数据）
+│   ├── tools.ts             #   注册 7 个内置工具
+│   ├── search.ts            #   glob 与 grep 共用搜索进程管理
+│   ├── edit.ts              #   唯一匹配与原子替换
+│   ├── workspace-path.ts    #   三个新工具共用的路径检查
 │   ├── validation.ts        #   参数校验（Convert → Check → 错误格式化）
 │   ├── compaction.ts        #   自动压缩（估算 / 阈值 / 安全切点 / 摘要 prompt）
 │   ├── tool-registry.ts     #   工具路由：registry + 暴露过滤 + 执行门控
 │   └── soft-routing.ts      #   search_tools 元工具 + 活跃集差分声明
 ├── session/                 # 持久化：append-only JSONL 底账 + 重放投影
 ├── telemetry/               # L5 观测：事件流重建 span / JSONL store / 树视图 / 护栏审计
-└── eval/                    # L5 eval：脚本化模型 harness + 基线对比 runner
+├── eval/                    # L5 eval：脚本化模型 harness + 基线对比 runner
+└── ui/                      # L6 界面：ANSI/宽度/组件/编辑器/终端/App（极简 TUI）
 tests/                       # 确定性回归测试（npm test）
 evals/                       # eval 用例 + 基线（baseline.json）
 docs/                        # 调研存档（对照 pi / Claude Code / Codex / OTel）
@@ -147,7 +177,7 @@ docs/                        # 调研存档（对照 pi / Claude Code / Codex / 
 
 ```bash
 npm run typecheck   # tsc --noEmit
-npm test            # 9 个测试文件：控制流 / 审查回归 / 路由 / 会话与压缩 / 软路由 / 流式 / trace / 审计 / 审批
+npm test            # 11 个测试文件，覆盖代码工具：控制流 / 审查回归 / 路由 / 会话与压缩 / 软路由 / 流式 / trace / 审计 / 审批 / UI
 npm run eval        # 确定性 eval（脚本化模型 + 真实工具 + trace 断言），与基线对比；失败 exit 1
 npm run eval -- --update-baseline   # 更新 eval 基线
 ```
